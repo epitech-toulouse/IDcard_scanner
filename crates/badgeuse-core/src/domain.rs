@@ -4,6 +4,7 @@ use crate::model::{Recurrence, SeriesPlan, SessionState, Status};
 use crate::{Error, Result};
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime};
 use serde::Serialize;
+use std::collections::BTreeSet;
 
 /// Statut d'un badge : présent jusqu'à `début + seuil` inclus, en retard ensuite.
 pub fn status_for_scan(starts_at: NaiveDateTime, late_after_min: i64, scanned_at: NaiveDateTime) -> Status {
@@ -141,6 +142,67 @@ impl Tally {
     }
 }
 
+// ---------- Suivi par demi-journée (export « Suivi général ») ----------
+
+/// Demi-journées couvertes par un créneau, `(matin, après-midi)` : matin s'il commence avant 12 h,
+/// après-midi s'il finit après 13 h. Un créneau qui ne rentre dans aucune des deux (12 h–13 h) compte
+/// pour la demi-journée où il commence.
+pub fn half_days(starts_at: NaiveDateTime, ends_at: NaiveDateTime) -> (bool, bool) {
+    let at = |h| starts_at.date().and_hms_opt(h, 0, 0).expect("heure valide");
+    let (am, pm) = (starts_at < at(12), ends_at > at(13));
+    if am || pm { (am, pm) } else { (false, true) }
+}
+
+/// Texte d'une case du suivi : `P`, `R hh:mm` (heure du badge), `ABS`, `ABS (justifiée)` ; vide si rien
+/// n'est renseigné. Plusieurs créneaux dans la même demi-journée : le plus défavorable l'emporte
+/// (absent > justifiée > retard > présent), à gravité égale le premier.
+pub fn followup_cell(entries: &[(Option<Status>, Option<NaiveDateTime>)]) -> String {
+    let gravity = |s: Status| match s {
+        Status::Present => 1,
+        Status::Late => 2,
+        Status::Excused => 3,
+        Status::Absent => 4,
+    };
+    let mut worst: Option<(Status, Option<NaiveDateTime>)> = None;
+    for (st, at) in entries {
+        if let Some(st) = st
+            && worst.is_none_or(|(w, _)| gravity(*st) > gravity(w))
+        {
+            worst = Some((*st, *at));
+        }
+    }
+    match worst {
+        None => String::new(),
+        Some((Status::Present, _)) => "P".into(),
+        Some((Status::Late, Some(at))) => format!("R {}", at.format("%H:%M")),
+        Some((Status::Late, None)) => "R".into(),
+        Some((Status::Excused, _)) => "ABS (justifiée)".into(),
+        Some((Status::Absent, _)) => "ABS".into(),
+    }
+}
+
+/// Jours d'un suivi : du lundi au vendredi entre `from` et `to` (inclus), plus les `extra`
+/// (samedi / dimanche où un créneau a eu lieu). Ordre chronologique.
+pub fn followup_days(from: NaiveDate, to: NaiveDate, extra: &BTreeSet<NaiveDate>) -> Vec<NaiveDate> {
+    let mut days: BTreeSet<NaiveDate> = extra.iter().copied().collect();
+    let mut d = from;
+    while d <= to {
+        if d.weekday().number_from_monday() <= 5 {
+            days.insert(d);
+        }
+        d += Duration::days(1);
+    }
+    days.into_iter().collect()
+}
+
+/// Nom d'un onglet mensuel : `SEPTEMBRE`…
+pub fn month_name_fr(month: u32) -> &'static str {
+    const NAMES: [&str; 12] = [
+        "JANVIER", "FEVRIER", "MARS", "AVRIL", "MAI", "JUIN", "JUILLET", "AOUT", "SEPTEMBRE", "OCTOBRE", "NOVEMBRE", "DECEMBRE",
+    ];
+    NAMES[(month.clamp(1, 12) - 1) as usize]
+}
+
 // ---------- Répétition des créneaux ----------
 
 /// Garde-fou : une série ne crée jamais plus de créneaux que cela.
@@ -218,6 +280,41 @@ mod tests {
     use super::*;
     fn dt(s: &str) -> NaiveDateTime {
         NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap()
+    }
+
+    #[test]
+    fn followup_half_days_and_cells() {
+        // Matin, après-midi, journée entière, et le créneau « pause déjeuner ».
+        assert_eq!(half_days(dt("2026-11-17 08:30"), dt("2026-11-17 12:30")), (true, false));
+        assert_eq!(half_days(dt("2026-11-17 13:30"), dt("2026-11-17 17:30")), (false, true));
+        assert_eq!(half_days(dt("2026-11-17 09:00"), dt("2026-11-17 17:00")), (true, true));
+        assert_eq!(half_days(dt("2026-11-17 12:00"), dt("2026-11-17 13:00")), (false, true));
+
+        let late = Some(dt("2026-11-17 08:20"));
+        let cell = |v: &[(Option<Status>, Option<NaiveDateTime>)]| followup_cell(v);
+        assert_eq!(cell(&[]), "");
+        assert_eq!(cell(&[(None, None)]), "");
+        assert_eq!(cell(&[(Some(Status::Present), late)]), "P");
+        assert_eq!(cell(&[(Some(Status::Late), late)]), "R 08:20");
+        assert_eq!(cell(&[(Some(Status::Late), None)]), "R");
+        assert_eq!(cell(&[(Some(Status::Absent), None)]), "ABS");
+        assert_eq!(cell(&[(Some(Status::Excused), None)]), "ABS (justifiée)");
+        // Deux créneaux dans la demi-journée : le plus défavorable, le premier à égalité.
+        assert_eq!(cell(&[(Some(Status::Present), None), (Some(Status::Late), late)]), "R 08:20");
+        assert_eq!(cell(&[(Some(Status::Late), late), (Some(Status::Absent), None), (None, None)]), "ABS");
+        assert_eq!(cell(&[(Some(Status::Absent), None), (Some(Status::Excused), None)]), "ABS");
+    }
+
+    #[test]
+    fn followup_days_skip_weekends_unless_session() {
+        let d = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+        // Du jeudi 5 au mardi 10 novembre 2026 : samedi et dimanche sautés…
+        let days = followup_days(d("2026-11-05"), d("2026-11-10"), &BTreeSet::new());
+        assert_eq!(days, vec![d("2026-11-05"), d("2026-11-06"), d("2026-11-09"), d("2026-11-10")]);
+        // … sauf un samedi avec créneau.
+        let extra = BTreeSet::from([d("2026-11-07")]);
+        assert_eq!(followup_days(d("2026-11-05"), d("2026-11-10"), &extra).len(), 5);
+        assert_eq!(month_name_fr(9), "SEPTEMBRE");
     }
 
     #[test]

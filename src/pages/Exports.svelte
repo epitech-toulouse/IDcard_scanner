@@ -35,16 +35,13 @@
     return names.length ? names.slice(0, 3).join("_") : "tous";
   }
 
-  async function run(format: ExportFormat) {
-    const path = await saveFile(safeFileName(`Presences_${targetName()}_${from}_${to}`) + "." + format, EXPORT_FILTERS[format]);
+  async function run(format: ExportFormat, kind: "period" | "followup" = "period") {
+    const base = kind === "followup" ? `Suivi_${targetName()}_${from}_${to}` : `Presences_${targetName()}_${from}_${to}`;
+    const path = await saveFile(safeFileName(base) + "." + format, EXPORT_FILTERS[format]);
     if (!path) return;
     busy = true;
-    const r = await guard(
-      api.exportPeriod(
-        { from: from ? joinNaive(from, "00:00") : null, to: to ? joinNaive(to, "23:59:59") : null, group_ids: groupIds, cohort_ids: cohortIds },
-        path,
-      ),
-    );
+    const filter = { from: from ? joinNaive(from, "00:00") : null, to: to ? joinNaive(to, "23:59:59") : null, group_ids: groupIds, cohort_ids: cohortIds };
+    const r = await guard(kind === "followup" ? api.exportFollowup(filter, path) : api.exportPeriod(filter, path));
     busy = false;
     if (r) toast(`Export : ${r.sessions} créneau(x), ${r.students} étudiant(s) → ${path}`, "success", 7000);
   }
@@ -74,11 +71,16 @@
   <div class="row">
     <button class="primary big" disabled={busy} onclick={() => run("xlsx")}>{busy ? "Export…" : "Exporter en Excel…"}</button>
     <button class="big" disabled={busy} onclick={() => run("csv")}>Exporter en CSV…</button>
+    <button class="big" disabled={busy} onclick={() => run("xlsx", "followup")}>Suivi général (Excel)…</button>
   </div>
   <p class="muted small">
     Codes : P présent · R retard · AJ absence justifiée · A absent · « · » créneau pas encore clos. Le taux de présence compte présents + retards
     sur les créneaux où l'étudiant était attendu. Le CSV (séparateur « ; », s'ouvre dans Excel ou LibreOffice) contient la matrice
-    et le bilan par étudiant, sans les statistiques par groupe. Pour la feuille d'un seul créneau, utilisez « Excel » ou « CSV » dans la liste des créneaux.
+    et le bilan par étudiant, sans les statistiques par groupe. « Suivi général » produit le format du classeur de suivi de l'école :
+    un onglet par mois, une ligne par étudiant, deux colonnes par jour (<code>21-AM</code>, <code>21-PM</code>) avec <code>P</code>,
+    <code>R hh:mm</code> (heure du badge) ou <code>ABS</code> (<code>ABS (justifiée)</code> si l'absence est justifiée) ; une case reste vide
+    tant que le créneau n'est pas clos. Un créneau compte pour le matin s'il commence avant 12 h, pour l'après-midi s'il finit après 13 h.
+    Pour la feuille d'un seul créneau, utilisez « Excel » ou « CSV » dans la liste des créneaux.
   </p>
 </div>
 

@@ -330,6 +330,7 @@ pub fn run() {
             commands::rescan,
             commands::export_session,
             commands::export_period,
+            commands::export_followup,
             commands::reader_status,
             commands::inject_card,
             commands::set_card_test,

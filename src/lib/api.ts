@@ -61,6 +61,7 @@ export const api = {
   // Export
   exportSession: (sessionId: T.Id, path: string) => invoke<void>("export_session", { sessionId, path }),
   exportPeriod: (filter: T.PeriodFilter, path: string) => invoke<T.ExportSummary>("export_period", { filter, path }),
+  exportFollowup: (filter: T.PeriodFilter, path: string) => invoke<T.ExportSummary>("export_followup", { filter, path }),
 
   // Lecteur
   readerStatus: () => invoke<T.ReadersStatus>("reader_status"),
