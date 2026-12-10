@@ -243,6 +243,11 @@ pub fn export_period(state: S, filter: PeriodFilter, path: PathBuf) -> Result<Ex
     export::export_period(&state.db(), &filter, &path)
 }
 
+#[tauri::command]
+pub fn export_followup(state: S, filter: PeriodFilter, path: PathBuf) -> Result<ExportSummary> {
+    export::export_followup(&state.db(), &filter, &path)
+}
+
 // ---------- Lecteur ----------
 
 #[tauri::command]
