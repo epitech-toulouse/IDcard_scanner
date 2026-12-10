@@ -3,6 +3,8 @@ name: Release
 # À chaque push sur main : calcule la version, compile le paquet de la borne (arm64) et l'appli (.deb + AppImage),
 # crée le tag vX.Y.Z et la release GitHub avec les fichiers.
 # Mettre « [skip release] » dans le message du commit pour ne rien publier.
+# Seul ce qui a changé depuis le dernier tag est compilé (tools/what_changed.sh) : rien de changé (docs, outils) = pas de
+# release ; borne inchangée = on réutilise son .deb de la release précédente, sans la recompiler.
 on:
   push:
     branches: [main]
@@ -21,15 +23,20 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.v.outputs.version }}
+      kiosk: ${{ steps.c.outputs.kiosk }}
+      app: ${{ steps.c.outputs.app }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0 # l'historique et les tags servent à calculer la version
       - id: v
         run: echo "version=$(tools/next_version.sh)" >> "$GITHUB_OUTPUT"
+      - id: c
+        run: tools/what_changed.sh | tee -a "$GITHUB_OUTPUT"
 
   kiosk:
     needs: version
+    if: ${{ needs.version.outputs.kiosk == 'true' }}
     # Runner arm64 : le .deb est directement installable sur un Raspberry Pi 4/5 (64 bits).
     runs-on: ubuntu-24.04-arm
     steps:
@@ -55,7 +62,9 @@ jobs:
 
   app:
     # Après la borne : son .deb est embarqué dans l'appli (bouton « Mettre à jour les bornes »).
+    # Borne ignorée (inchangée) : le job tourne quand même, avec le .deb de la dernière release qui en contient un.
     needs: [version, kiosk]
+    if: ${{ !cancelled() && needs.version.outputs.app == 'true' && needs.kiosk.result != 'failure' }}
     # Ubuntu 22.04 : glibc plus ancienne, donc AppImage et .deb tournent aussi sur les distributions un peu anciennes.
     runs-on: ubuntu-22.04
     env:
@@ -82,11 +91,24 @@ jobs:
       - run: npm ci
       - name: Vérifications (types, tests front, cœur métier)
         run: npm run check && npm test && cargo test -p badgeuse-core
-      - name: Paquet de la borne embarqué dans l'appli
+      - name: Paquet de la borne embarqué dans l'appli (compilé ici)
+        if: ${{ needs.kiosk.result == 'success' }}
         uses: actions/download-artifact@v4
         with:
           name: badgeuse-kiosk
           path: src-tauri/resources/kiosk
+      - name: Paquet de la borne embarqué dans l'appli (release précédente)
+        if: ${{ needs.kiosk.result != 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p src-tauri/resources/kiosk
+          for tag in $(gh release list --limit 30 --json tagName --jq '.[].tagName'); do
+            if gh release download "$tag" --pattern 'badgeuse-kiosk_*_arm64.deb' --dir src-tauri/resources/kiosk 2>/dev/null; then
+              echo "borne reprise de $tag"; break
+            fi
+          done
+          ls src-tauri/resources/kiosk | grep -q . || { echo "aucun .deb de borne dans les releases précédentes" >&2; exit 1; }
       - name: Paquets .deb et AppImage
         run: ls -l src-tauri/resources/kiosk && npm run tauri build
       - uses: actions/upload-artifact@v4
@@ -101,6 +123,7 @@ jobs:
 
   release:
     needs: [version, kiosk, app]
+    if: ${{ !cancelled() && needs.app.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -137,8 +160,13 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           ls -l dist
+          if [ "${{ needs.kiosk.result }}" = success ]; then
+            KIOSK_NOTE=" et paquet de la borne Raspberry Pi (badgeuse-kiosk_${VERSION}_arm64.deb, déjà embarqué dans l'appli : Réglages → Mise à jour des bornes → « Mettre à jour les bornes »)."
+          else
+            KIOSK_NOTE=". Borne inchangée depuis la release précédente."
+          fi
           gh release create "v$VERSION" dist/* \
             --target "$GITHUB_SHA" \
             --title "Badgeuse v$VERSION" \
             --generate-notes \
-            --notes "Fichiers : appli Linux (.deb, AppImage) et paquet de la borne Raspberry Pi (badgeuse-kiosk_${VERSION}_arm64.deb, déjà embarqué dans l'appli : Réglages → Mise à jour des bornes → « Mettre à jour les bornes »)."
+            --notes "Fichiers : appli Linux (.deb, AppImage)${KIOSK_NOTE}"

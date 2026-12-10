@@ -43,6 +43,9 @@ Le pilote noyau `pn533_usb` capture l'ACR122U : il faut le blacklister pour PC/S
 - `.github/workflows/release.yml` : à chaque push sur `main`, calcule la version (`tools/next_version.sh`), compile la borne
   (`badgeuse-kiosk_X.Y.Z_arm64.deb`, runner arm64) et l'appli (`.deb` + AppImage, Ubuntu 22.04), crée le tag `vX.Y.Z` et la release
   GitHub. `[skip release]` dans le message du commit : rien n'est publié.
+- Seul ce qui a changé depuis le dernier tag est compilé (`tools/what_changed.sh`) : rien (docs, outils, fixtures) → pas de release ;
+  borne inchangée → pas de job `kiosk`, l'appli embarque le `.deb` de la dernière release qui en contient un ; borne ou
+  `crates/` changés → borne + appli (la borne est embarquée dans l'appli).
 - Version = dernier tag + type des commits depuis ce tag : `[breaking]` → majeure (mineure tant qu'on est en 0.x), `[feat]` → mineure,
   tout le reste → correctif. Sans tag : 0.1.0. La version n'est **jamais commitée** : la CI l'inscrit avant de compiler
   (`tools/set_version.sh`), les `0.1.0` des `Cargo.toml`/`package.json`/`tauri.conf.json` ne sont donc que des valeurs de dev.
